@@ -1,0 +1,729 @@
+// ============================================================
+// TaxPilot AI — Prisma schema
+// Multi-tenant GST notice management platform.
+// Tenant root = Organization. All tenant data carries orgId.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------- ENUMS ---------------------------
+
+enum Role {
+  ADMIN // Firm owner / full control + billing
+  PARTNER // Senior; manages managers, sees all clients
+  MANAGER // Manages a team of staff, assigned client book
+  STAFF // Works assigned notices only
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+enum NoticeType {
+  GSTR_3A // Return default notice
+  ASMT_10 // Scrutiny of returns
+  ADT_01 // Audit notice
+  DRC_01A // Intimation of tax ascertained
+  DRC_01 // Show cause notice / demand
+  DRC_03 // Payment intimation
+  REG_17 // SCN for cancellation of registration
+  RFD_08 // Refund rejection SCN
+  CMP_05 // Composition SCN
+  PMT_09 // Transfer of amount
+  OTHER
+}
+
+enum NoticeStatus {
+  UPLOADED
+  PROCESSING // OCR / parsing / AI in flight
+  PARSED
+  UNDER_REVIEW
+  DRAFTING
+  AWAITING_CLIENT
+  FILED
+  RESOLVED
+  CLOSED
+  ARCHIVED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AiAnalysisType {
+  SUMMARY
+  RISK
+  LEGAL_RESEARCH
+  DRAFT_REPLY
+  CLIENT_EXPLANATION
+  PROFESSIONAL_EMAIL
+  REQUIRED_DOCUMENTS
+  DEFENCE_STRATEGY
+}
+
+enum AiProvider {
+  STUB
+  OPENAI
+  ANTHROPIC
+  GEMINI
+}
+
+enum OcrEngine {
+  STUB
+  GOOGLE_VISION
+  TEXTRACT
+  TESSERACT
+}
+
+enum KbSourceType {
+  ACT
+  RULE
+  CIRCULAR
+  NOTIFICATION
+  CASE_LAW
+  PRESS_RELEASE
+}
+
+enum CourtLevel {
+  SUPREME_COURT
+  HIGH_COURT
+  AAR
+  AAAR
+  TRIBUNAL
+  DEPARTMENT
+}
+
+enum DeadlineType {
+  NOTICE_REPLY
+  HEARING
+  PAYMENT
+  APPEAL
+  FILING
+  CUSTOM
+}
+
+enum DeadlineStatus {
+  OPEN
+  DONE
+  MISSED
+  CANCELLED
+}
+
+enum ReminderChannel {
+  EMAIL
+  SMS
+  WHATSAPP
+  IN_APP
+}
+
+enum NotificationType {
+  NOTICE_ASSIGNED
+  DEADLINE_DUE
+  COMMENT_MENTION
+  AI_COMPLETE
+  BILLING
+  SYSTEM
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  INCOMPLETE
+}
+
+enum BillingProvider {
+  STUB
+  STRIPE
+  RAZORPAY
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+  UNCOLLECTIBLE
+}
+
+enum CreditTxnType {
+  GRANT // Plan allowance / top-up
+  CONSUME // AI/OCR usage
+  REFUND
+  EXPIRE
+}
+
+enum FileKind {
+  NOTICE_SOURCE
+  ATTACHMENT
+  GENERATED_REPLY
+  EXPORT
+  OTHER
+}
+
+// ---------------------- TENANCY / ORG ----------------------
+
+model Organization {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String   @unique
+  logoUrl      String?
+  gstin        String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  pincode      String?
+  country      String   @default("India")
+  timezone     String   @default("Asia/Kolkata")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  users         User[]
+  clients       Client[]
+  notices       Notice[]
+  documents     Document[]
+  folders       Folder[]
+  deadlines     Deadline[]
+  comments      Comment[]
+  auditLogs     AuditLog[]
+  notifications Notification[]
+  subscription  Subscription?
+  invoices      Invoice[]
+  creditLedger  CreditTxn[]
+  aiUsage       AiAnalysis[]
+  featureFlags  FeatureFlagOverride[]
+  apiKeys       ApiKey[]
+  tags          Tag[]
+
+  @@index([slug])
+}
+
+// -------------------------- USERS --------------------------
+
+model User {
+  id            String     @id @default(cuid())
+  orgId         String
+  email         String
+  passwordHash  String? // null when Google-only
+  name          String
+  avatarUrl     String?
+  role          Role       @default(STAFF)
+  status        UserStatus @default(INVITED)
+  phone         String?
+  googleId      String?    @unique
+  lastLoginAt   DateTime?
+  emailVerified Boolean    @default(false)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  organization    Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  refreshTokens   RefreshToken[]
+  otpCodes        OtpCode[]
+  assignedNotices Notice[]         @relation("NoticeAssignee")
+  createdNotices  Notice[]         @relation("NoticeCreator")
+  comments        Comment[]
+  mentions        CommentMention[]
+  activities      AuditLog[]
+  uploadedDocs    Document[]
+  notifications   Notification[]
+  managedClients  Client[]         @relation("ClientManager")
+
+  @@unique([orgId, email])
+  @@index([orgId])
+  @@index([email])
+}
+
+model RefreshToken {
+  id           String    @id @default(cuid())
+  userId       String
+  tokenHash    String    @unique // SHA-256 of the raw token
+  userAgent    String?
+  ip           String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  replacedById String? // rotation chain
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model OtpCode {
+  id         String    @id @default(cuid())
+  userId     String
+  codeHash   String
+  purpose    String // LOGIN | RESET | VERIFY
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+}
+
+// ------------------------- CLIENTS -------------------------
+
+model Client {
+  id           String   @id @default(cuid())
+  orgId        String
+  businessName String
+  legalName    String?
+  gstin        String?
+  pan          String?
+  email        String?
+  phone        String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  state        String?
+  pincode      String?
+  managerId    String?
+  notes        String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  organization Organization    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  manager      User?           @relation("ClientManager", fields: [managerId], references: [id], onDelete: SetNull)
+  contacts     ClientContact[]
+  notices      Notice[]
+  deadlines    Deadline[]
+  tags         TagOnClient[]
+
+  @@unique([orgId, gstin])
+  @@index([orgId])
+  @@index([businessName])
+}
+
+model ClientContact {
+  id        String  @id @default(cuid())
+  clientId  String
+  name      String
+  role      String?
+  email     String?
+  phone     String?
+  isPrimary Boolean @default(false)
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+}
+
+// ------------------------- NOTICES -------------------------
+
+model Notice {
+  id          String  @id @default(cuid())
+  orgId       String
+  clientId    String
+  createdById String
+  assigneeId  String?
+
+  // Parsed / structured fields
+  noticeNumber String?
+  noticeType   NoticeType @default(OTHER)
+  taxPeriod    String? // e.g. "Apr 2024 - Jun 2024"
+  gstin        String?
+  officerName  String?
+  jurisdiction String?
+  demandAmount Decimal?   @db.Decimal(14, 2)
+  issuedDate   DateTime?
+  dueDate      DateTime?
+
+  status    NoticeStatus @default(UPLOADED)
+  priority  Priority     @default(MEDIUM)
+  riskLevel RiskLevel?
+
+  // OCR
+  ocrEngine     OcrEngine?
+  ocrText       String?    @db.Text
+  ocrConfidence Float?
+
+  summary String? @db.Text // latest AI summary snapshot
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  client       Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdBy    User          @relation("NoticeCreator", fields: [createdById], references: [id])
+  assignee     User?         @relation("NoticeAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  documents    Document[]
+  analyses     AiAnalysis[]
+  deadlines    Deadline[]
+  comments     Comment[]
+  tags         TagOnNotice[]
+
+  @@index([orgId, status])
+  @@index([clientId])
+  @@index([assigneeId])
+  @@index([dueDate])
+}
+
+// ---------------------- AI ANALYSES ------------------------
+
+model AiAnalysis {
+  id           String         @id @default(cuid())
+  orgId        String
+  noticeId     String
+  type         AiAnalysisType
+  provider     AiProvider     @default(STUB)
+  model        String?
+  prompt       String         @db.Text
+  result       Json // structured output (schema depends on type)
+  resultText   String?        @db.Text
+  promptTokens Int            @default(0)
+  outputTokens Int            @default(0)
+  costCents    Int            @default(0)
+  latencyMs    Int?
+  createdAt    DateTime       @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  notice       Notice       @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+
+  @@index([noticeId, type])
+  @@index([orgId, createdAt])
+}
+
+// ------------------- LEGAL KNOWLEDGE BASE ------------------
+// Global (org-agnostic) reference library, full-text searchable.
+
+model KbEntry {
+  id           String       @id @default(cuid())
+  sourceType   KbSourceType
+  title        String
+  citation     String? // e.g. "2024 (5) TMI 123" or "Section 73 CGST Act"
+  courtLevel   CourtLevel?
+  section      String? // relevant statutory section
+  jurisdiction String? // state / national
+  dateOfIssue  DateTime?
+  summary      String       @db.Text
+  body         String?      @db.Text
+  sourceUrl    String?
+  tags         String[] // simple string tags for filtering
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([sourceType])
+  @@index([courtLevel])
+  @@index([section])
+}
+
+// ------------------------ DEADLINES ------------------------
+
+model Deadline {
+  id          String         @id @default(cuid())
+  orgId       String
+  noticeId    String?
+  clientId    String?
+  title       String
+  type        DeadlineType   @default(CUSTOM)
+  status      DeadlineStatus @default(OPEN)
+  dueAt       DateTime
+  recurrence  String? // RRULE string, null = one-off
+  completedAt DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  notice       Notice?      @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  client       Client?      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  reminders    Reminder[]
+
+  @@index([orgId, dueAt])
+  @@index([status])
+}
+
+model Reminder {
+  id         String          @id @default(cuid())
+  deadlineId String
+  channel    ReminderChannel @default(IN_APP)
+  offsetMins Int // minutes before dueAt to fire
+  sentAt     DateTime?
+  createdAt  DateTime        @default(now())
+
+  deadline Deadline @relation(fields: [deadlineId], references: [id], onDelete: Cascade)
+
+  @@index([deadlineId])
+}
+
+// -------------------- COLLABORATION ------------------------
+
+model Comment {
+  id        String   @id @default(cuid())
+  orgId     String
+  noticeId  String
+  authorId  String
+  body      String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  notice       Notice           @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  author       User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  mentions     CommentMention[]
+
+  @@index([noticeId])
+}
+
+model CommentMention {
+  id          String @id @default(cuid())
+  commentId   String
+  mentionedId String
+
+  comment   Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  mentioned User    @relation(fields: [mentionedId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, mentionedId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  orgId      String
+  actorId    String?
+  action     String // e.g. "notice.create", "auth.login"
+  entityType String?
+  entityId   String?
+  metadata   Json?
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actor        User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([orgId, createdAt])
+  @@index([entityType, entityId])
+}
+
+// ----------------------- FILE MANAGER ----------------------
+
+model Folder {
+  id        String   @id @default(cuid())
+  orgId     String
+  name      String
+  parentId  String?
+  createdAt DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  parent       Folder?      @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children     Folder[]     @relation("FolderTree")
+  documents    Document[]
+
+  @@index([orgId, parentId])
+}
+
+model Document {
+  id           String   @id @default(cuid())
+  orgId        String
+  folderId     String?
+  noticeId     String?
+  uploadedById String?
+  kind         FileKind @default(OTHER)
+  name         String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String // key in storage driver (local path or S3 key)
+  checksum     String?
+  version      Int      @default(1)
+  parentDocId  String? // previous version
+  createdAt    DateTime @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  folder       Folder?      @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  notice       Notice?      @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  uploadedBy   User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  versions     Document[]   @relation("DocVersions")
+  parent       Document?    @relation("DocVersions", fields: [parentDocId], references: [id], onDelete: SetNull)
+
+  @@index([orgId])
+  @@index([noticeId])
+}
+
+// ------------------------- BILLING -------------------------
+
+model Plan {
+  id             String   @id @default(cuid())
+  code           String   @unique // "starter" | "pro" | "firm"
+  name           String
+  priceCentsInr  Int
+  interval       String   @default("month")
+  aiCreditsMonth Int // AI analyses / OCR credits per cycle
+  seats          Int
+  features       Json // { knowledgeBase: true, whatsapp: false, ... }
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                 String             @id @default(cuid())
+  orgId              String             @unique
+  planId             String
+  status             SubscriptionStatus @default(TRIALING)
+  provider           BillingProvider    @default(STUB)
+  providerCustomerId String?
+  providerSubId      String?
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean            @default(false)
+  trialEndsAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  plan         Plan         @relation(fields: [planId], references: [id])
+}
+
+model Invoice {
+  id            String          @id @default(cuid())
+  orgId         String
+  number        String          @unique
+  status        InvoiceStatus   @default(OPEN)
+  provider      BillingProvider @default(STUB)
+  providerInvId String?
+  amountCents   Int
+  currency      String          @default("INR")
+  periodStart   DateTime?
+  periodEnd     DateTime?
+  issuedAt      DateTime        @default(now())
+  paidAt        DateTime?
+  pdfUrl        String?
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, status])
+}
+
+model CreditTxn {
+  id        String        @id @default(cuid())
+  orgId     String
+  type      CreditTxnType
+  amount    Int // positive grant / negative consume
+  balance   Int // running balance after txn
+  reason    String?
+  refType   String? // "ai" | "ocr"
+  refId     String?
+  createdAt DateTime      @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId, createdAt])
+}
+
+// --------------------- NOTIFICATIONS -----------------------
+
+model Notification {
+  id        String           @id @default(cuid())
+  orgId     String
+  userId    String
+  type      NotificationType
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+}
+
+// -------------------- ADMIN / PLATFORM ---------------------
+
+model FeatureFlag {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  description String?
+  enabled     Boolean  @default(false) // global default
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  overrides FeatureFlagOverride[]
+}
+
+model FeatureFlagOverride {
+  id      String  @id @default(cuid())
+  flagId  String
+  orgId   String
+  enabled Boolean
+
+  flag         FeatureFlag  @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([flagId, orgId])
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  orgId      String
+  name       String
+  prefix     String    @unique // shown to user
+  keyHash    String // hashed secret
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([orgId])
+}
+
+// --------------------------- TAGS --------------------------
+
+model Tag {
+  id    String @id @default(cuid())
+  orgId String
+  name  String
+  color String @default("#6366f1")
+
+  organization Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  clients      TagOnClient[]
+  notices      TagOnNotice[]
+
+  @@unique([orgId, name])
+}
+
+model TagOnClient {
+  clientId String
+  tagId    String
+
+  client Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([clientId, tagId])
+}
+
+model TagOnNotice {
+  noticeId String
+  tagId    String
+
+  notice Notice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([noticeId, tagId])
+}

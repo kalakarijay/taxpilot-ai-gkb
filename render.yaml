@@ -1,0 +1,101 @@
+# ============================================================
+# TaxPilot AI — Render Blueprint (Infrastructure as Code)
+# Deploys 4 components on Render's private network:
+#   1. taxpilot-db      — managed PostgreSQL
+#   2. taxpilot-redis   — Key Value (Redis-compatible) for BullMQ
+#   3. taxpilot-api     — NestJS REST API (web service)
+#   4. taxpilot-web     — Next.js frontend (web service)
+#
+# After the first deploy, set the three sync:false URL vars (they depend on the
+# final service URLs). See docs/DEPLOY-RENDER.md for the click-by-click guide.
+# ============================================================
+
+databases:
+  - name: taxpilot-db
+    databaseName: taxpilot
+    user: taxpilot
+    plan: free            # Free Postgres expires ~30 days; use "basic-256mb"+ for production
+    region: oregon
+
+services:
+  # ---------- Redis / Key Value (BullMQ) ----------
+  - type: keyvalue
+    name: taxpilot-redis
+    plan: free            # 25 MB; bump for production
+    region: oregon
+    ipAllowList: []       # empty = only reachable on Render's private network
+
+  # ---------- NestJS API ----------
+  - type: web
+    name: taxpilot-api
+    runtime: node
+    plan: free            # Free web services sleep on inactivity; use "starter" for always-on
+    region: oregon
+    healthCheckPath: /api/v1/health
+    buildCommand: npm install --include=dev && npm run build -w @taxpilot/database && npm run build -w @taxpilot/shared && npm run build -w @taxpilot/api
+    # db:push creates/updates tables at boot (free tier has no pre-deploy step)
+    startCommand: npm run db:push && npm run start -w @taxpilot/api
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: taxpilot-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: taxpilot-redis
+          property: connectionString
+      - key: JWT_ACCESS_SECRET
+        generateValue: true          # Render generates a strong secret
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_TTL
+        value: "900"
+      - key: JWT_REFRESH_TTL
+        value: "1209600"
+      # ---------- Production drivers ----------
+      # AI: Anthropic Claude. Paste your key from console.anthropic.com when the
+      # dashboard prompts for ANTHROPIC_API_KEY. To run keyless demos instead,
+      # set AI_DRIVER=stub.
+      - key: AI_DRIVER
+        value: anthropic
+      - key: ANTHROPIC_API_KEY
+        sync: false                  # paste your Anthropic API key here
+      - key: AI_DEFAULT_MODEL
+        value: claude-sonnet-5
+      # OCR: real extraction, zero API keys (pdf-parse text layer + tesseract.js images)
+      - key: OCR_DRIVER
+        value: tesseract
+      - key: STORAGE_DRIVER
+        value: local
+      - key: PAYMENTS_DRIVER
+        value: stub
+      - key: NOTIFICATIONS_DRIVER
+        value: stub
+      # Set these AFTER first deploy to the real web URL (dashboard will prompt).
+      - key: APP_URL
+        sync: false                  # e.g. https://taxpilot-web.onrender.com
+      - key: CORS_ORIGINS
+        sync: false                  # e.g. https://taxpilot-web.onrender.com
+
+  # (Background worker removed for a fully-free deploy. It is optional —
+  #  OCR/AI run inline in the API. Add it back later on a paid plan if needed.)
+
+  # ---------- Next.js frontend ----------
+  - type: web
+    name: taxpilot-web
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install --include=dev && npm run build -w @taxpilot/shared && npm run build -w @taxpilot/web
+    startCommand: npm run start -w @taxpilot/web
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # The browser calls the web origin at /api/* ; Next proxies to the API
+      # (see next.config.mjs rewrites). Set this to the API service's URL after
+      # first deploy so cookies stay first-party and CORS isn't needed.
+      - key: API_URL
+        sync: false                  # e.g. https://taxpilot-api.onrender.com

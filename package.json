@@ -1,0 +1,31 @@
+{
+  "name": "taxpilot-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TaxPilot AI \u2014 AI-powered GST notice management platform for tax professionals",
+  "license": "UNLICENSED",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w @taxpilot/api\" \"npm run dev -w @taxpilot/web\"",
+    "build": "npm run build -w @taxpilot/database && npm run build -w @taxpilot/shared && npm run build -w @taxpilot/api && npm run build -w @taxpilot/web",
+    "db:generate": "npm run generate -w @taxpilot/database",
+    "db:migrate": "npm run migrate -w @taxpilot/database",
+    "db:seed": "npm run seed -w @taxpilot/database",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md}\"",
+    "db:push": "npm run push -w @taxpilot/database"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "npm@10.0.0"
+}
